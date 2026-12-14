@@ -61,6 +61,28 @@ func (l *LinkedInClient) FetchMessages(ctx context.Context, fetchParams bridgev2
 	log := zerolog.Ctx(ctx).With().Str("method", "fetch_messages").Logger()
 	ctx = log.WithContext(ctx)
 
+	// Feed portals use the feed fetcher; DM portals must never see
+	// feed portal IDs. A disabled feed makes no network requests even
+	// for a backfill task queued before it was switched off.
+	if isFeedPortal(fetchParams.Portal) {
+		if !l.main.feedEnabled() {
+			// Paused, not complete: returning HasMore=false would
+			// finish the bridgev2 backfill task permanently, and
+			// re-enabling the feed would never resume it. Keep the
+			// caller's cursor and mark the task pending so the queue
+			// suspends it WITHOUT spending a batch (an empty
+			// HasMore batch would burn through MaxBatches and mark it
+			// done). No LinkedIn request is made.
+			return &bridgev2.FetchMessagesResponse{
+				Forward: fetchParams.Forward,
+				HasMore: true,
+				Pending: true,
+				Cursor:  fetchParams.Cursor,
+			}, nil
+		}
+		return l.feedFetchMessages(ctx, fetchParams)
+	}
+
 	portal, err := l.main.Bridge.GetPortalByKey(ctx, fetchParams.Portal.PortalKey)
 	if err != nil {
 		return nil, err

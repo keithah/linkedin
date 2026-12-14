@@ -20,6 +20,9 @@ var moderatorPL = 50
 var replyDisabledSendPL = 75
 
 func (l *LinkedInClient) GetChatInfo(ctx context.Context, portal *bridgev2.Portal) (*bridgev2.ChatInfo, error) {
+	if isFeedPortal(portal) {
+		return l.feedChatInfo(portal), nil
+	}
 	// This is not supported. All of the info should already be populated with
 	// the information we get on a per-message basis.
 	zerolog.Ctx(ctx).Warn().Msg("GetChatInfo called")

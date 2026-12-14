@@ -62,6 +62,25 @@ type LinkedInClient struct {
 
 	ackedMessagesLock sync.Mutex
 	ackedMessages     map[linkedingo.URN]time.Time
+
+	// Feed home-timeline mirror (see feedpoll.go). All feed state is
+	// guarded by feedVarsLock; saves hold the same lock.
+	feedPollLock         sync.Mutex
+	feedPollRunLock      sync.Mutex // one feedPollOnce at a time (TryLock)
+	feedPollEpoch        uint64     // bumped by Disconnect; stale Connects abort
+	feedUserDisabled     bool       // `feed disable` for this login
+	feedResetting        bool       // a reset is deleting/recreating the room
+	feedVarsLock         sync.Mutex
+	feedPollCancel       context.CancelFunc
+	feedPollDone         chan struct{}
+	feedPollDisconnected bool
+
+	feedAuthorCacheLock sync.Mutex
+	feedAuthorCache     map[string]*linkedingo.FeedAuthor
+
+	feedBudgetLock    sync.Mutex
+	feedBudgetDay     string
+	feedRequestsToday int
 }
 
 var (
@@ -170,6 +189,14 @@ func (l *LinkedInClient) Connect(ctx context.Context) {
 
 	l.userLogin.BridgeState.Send(status.BridgeState{StateEvent: status.StateConnecting})
 
+	// Capture the disconnect epoch BEFORE any connection work: a
+	// Disconnect that lands during getConversationsBySyncToken or the
+	// realtime connect must win, and an epoch read after the work
+	// would always match the one it just set.
+	l.feedPollLock.Lock()
+	epoch := l.feedPollEpoch
+	l.feedPollLock.Unlock()
+
 	l.getConversationsBySyncToken(ctx)
 	if !l.IsLoggedIn() {
 		return
@@ -181,10 +208,94 @@ func (l *LinkedInClient) Connect(ctx context.Context) {
 			Message:    "Failed to connect to the realtime stream",
 			Info:       map[string]any{"go_error": err.Error()},
 		})
+		return
+	}
+	// Start the feed poller only after the underlying client exists
+	// (poll immediately; a configured room sitting empty reads broken).
+	if l.main.Bridge != nil {
+		// Initialize the feed portal here, before the poller and any
+		// command handler can run concurrently: meta.Feed must exist
+		// and be assigned exactly once, so no reader ever races an
+		// assignment.
+		if l.main.feedEnabled() {
+			// Adopt the persisted per-login switch BEFORE creating
+			// anything: a login the user disabled must not have a feed
+			// room created for it on the next restart. The lookup is
+			// read-only, so a missing portal simply means "not disabled".
+			if home, herr := l.existingFeedPortal(ctx); herr == nil && home != nil {
+				if fm := feedMetaOf(home); fm != nil {
+					l.feedVarsLock.Lock()
+					persistedOff := fm.Disabled
+					l.feedVarsLock.Unlock()
+					if persistedOff {
+						l.feedPollLock.Lock()
+						l.feedUserDisabled = true
+						l.feedPollLock.Unlock()
+					}
+				}
+			}
+			// The switch is per-login and may have been persisted
+			// only on the For You room.
+			if !l.feedUserStopped() {
+				if fy, herr := l.existingFeedPortalKind(ctx, feedKindForYou); herr == nil && fy != nil {
+					if fm := feedMetaOf(fy); fm != nil {
+						l.feedVarsLock.Lock()
+						persistedOff := fm.Disabled
+						l.feedVarsLock.Unlock()
+						if persistedOff {
+							l.feedPollLock.Lock()
+							l.feedUserDisabled = true
+							l.feedPollLock.Unlock()
+						}
+					}
+				}
+			}
+			if !l.feedUserStopped() {
+				// Create the room if it is missing, but do not re-run
+				// the full room sync on every reconnect: a reconnect is
+				// not a reason to put a user who left the room back in.
+				if _, perr := l.feedPortalForPoll(ctx); perr != nil {
+					zerolog.Ctx(ctx).Warn().Err(perr).Msg("Failed to initialize feed portal on connect")
+				}
+			}
+		}
+		// A Disconnect that landed while we were connecting must win:
+		// start (and clear the disconnected flag) only if no disconnect
+		// happened since this Connect began.
+		l.feedPollLock.Lock()
+		stillConnected := l.feedPollEpoch == epoch
+		if stillConnected {
+			l.feedPollDisconnected = false
+		}
+		l.feedPollLock.Unlock()
+		if !stillConnected {
+			zerolog.Ctx(ctx).Debug().Msg("Feed poller not started: login disconnected during connect")
+			return
+		}
+		l.startFeedPoller(l.main.Bridge.BackgroundCtx)
 	}
 }
 
 func (l *LinkedInClient) Disconnect() {
+	// Flip the flag and cancel UNDER feedPollLock: releasing the lock
+	// first lets a finishing Connect observe a live context and clear
+	// the flag after we set it, orphaning an untracked poller.
+	l.feedPollLock.Lock()
+	l.feedPollDisconnected = true
+	l.feedPollEpoch++
+	cancel := l.feedPollCancel
+	done := l.feedPollDone
+	if cancel != nil {
+		cancel()
+	}
+	l.feedPollLock.Unlock()
+	// Wait for the poll to stop outside the lock (the poll loop reads
+	// feedPollLock only briefly, to check the disconnected flag), so a
+	// disconnect does not return while a poll is still fetching and
+	// saving.
+	if done != nil {
+		<-done
+	}
 	l.client.RealtimeDisconnect()
 }
 

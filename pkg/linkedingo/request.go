@@ -50,6 +50,7 @@ type authedRequest struct {
 
 	skipSessionCheck bool
 	retryThrottled   bool
+	noRetry          bool
 
 	client *Client
 }
@@ -203,6 +204,17 @@ func (a *authedRequest) WithThrottleRetry() *authedRequest {
 	return a
 }
 
+// WithNoRetry disables the transport-level retry loop for callers
+// that charge per HTTP attempt themselves (the feed poller's daily
+// request budget): one reservation must mean one request on the wire.
+func (a *authedRequest) WithNoRetry() *authedRequest {
+	if a == nil {
+		return nil
+	}
+	a.noRetry = true
+	return a
+}
+
 func (a *authedRequest) WithoutSessionCheck() *authedRequest {
 	if a == nil {
 		return nil
@@ -323,7 +335,7 @@ func (a *authedRequest) DoRaw(ctx context.Context) (*http.Response, error) {
 				Msg("Failed to send request")
 			return nil, err
 		} else if err != nil {
-			if retryCount >= 5 {
+			if a.noRetry || retryCount >= 5 {
 				log.Err(err).
 					Dur("duration", dur).
 					Msg("Failed to send request, not retrying anymore")
@@ -335,7 +347,7 @@ func (a *authedRequest) DoRaw(ctx context.Context) (*http.Response, error) {
 				Msg("Failed to send request, retrying")
 		} else if resp.StatusCode == http.StatusBadGateway || resp.StatusCode == http.StatusServiceUnavailable || resp.StatusCode == http.StatusGatewayTimeout ||
 			a.retryThrottled && (resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode == http.StatusInternalServerError) {
-			if retryCount >= 5 {
+			if a.noRetry || retryCount >= 5 {
 				log.Error().
 					Dur("duration", dur).
 					Int("status", resp.StatusCode).

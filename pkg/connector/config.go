@@ -40,6 +40,28 @@ type Config struct {
 		UpdateLimit int `yaml:"update_limit"`
 		CreateLimit int `yaml:"create_limit"`
 	} `yaml:"sync"`
+
+	// Feed mirrors the login's home feed into a dedicated room.
+	// Disabled unless enabled=true. See pkg/connector feed*.go.
+	Feed FeedConfig `yaml:"feed"`
+}
+
+// FeedConfig configures home-feed mirroring. Per-room variables
+// (blocked users/keywords, poll cadence) live in portal metadata;
+// this section holds deployment-wide settings only.
+type FeedConfig struct {
+	Enabled bool `yaml:"enabled"`
+	// PollIntervalSecs is the default poll cadence (0 = 1200s, min
+	// 60). LinkedIn restricts accounts around ~250 requests/day, so
+	// polling is deliberately slow. Both feeds (Recent + ForYou)
+	// share this cadence and the daily cap, so a tick can spend 2+
+	// requests: at 1200s steady state is ~144 requests/day, leaving
+	// headroom for catch-up and backfill.
+	PollIntervalSecs int `yaml:"poll_interval_secs"`
+	// DailyRequestCap bounds total feed fetches per login per day
+	// (0 = 200). Polls past the cap skip fetching and log instead;
+	// pages collected before the cap hit are still delivered.
+	DailyRequestCap int `yaml:"daily_request_cap"`
 }
 
 type umConfig Config
@@ -64,6 +86,9 @@ func upgradeConfig(helper up.Helper) {
 	helper.Copy(up.Str|up.Null, "archive_tag")
 	helper.Copy(up.Int, "sync", "update_limit")
 	helper.Copy(up.Int, "sync", "create_limit")
+	helper.Copy(up.Bool, "feed", "enabled")
+	helper.Copy(up.Int, "feed", "poll_interval_secs")
+	helper.Copy(up.Int, "feed", "daily_request_cap")
 }
 
 func (lc *LinkedInConnector) GetConfig() (string, any, up.Upgrader) {

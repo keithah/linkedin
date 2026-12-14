@@ -69,7 +69,10 @@ func (lrt *LinkedRangeTree) Format(message []rune, ctx formatContext) string {
 	tail := message[lrt.Node.End():]
 	ourCtx := ctx
 	childMessage := lrt.Child.Format(inner, ourCtx)
-	formattedChildMessage := lrt.Node.Value.Format(childMessage)
+	formattedChildMessage := childMessage
+	if lrt.Node.Value != nil {
+		formattedChildMessage = lrt.Node.Value.Format(childMessage)
+	}
 	siblingMessage := lrt.Sibling.Format(tail, ctx)
 	return headStr + formattedChildMessage + siblingMessage
 }

@@ -1,0 +1,35 @@
+# syntax=docker/dockerfile:1
+# Fork deployment image for keithah/linkedin (feat/linkedin-feed), following the
+# sh-twitter pattern: cgo for sqlite3, pure-Go olm (goolm), uid 1000, /data volume.
+
+FROM golang:1.26-alpine AS builder
+
+RUN apk add --no-cache build-base git
+
+WORKDIR /build
+COPY go.mod go.sum ./
+RUN --mount=type=cache,target=/go/pkg/mod go mod download
+
+COPY . ./
+
+ARG VERSION=dev
+RUN --mount=type=cache,target=/go/pkg/mod \
+    --mount=type=cache,target=/root/.cache/go-build \
+    GOEXPERIMENT=jsonv2 CGO_ENABLED=1 go build -tags goolm \
+        -ldflags "-X main.Tag=${VERSION} -X main.Commit=${VERSION} -X main.BuildTime=${VERSION}" \
+        -o /build/bin/mautrix-linkedin ./cmd/mautrix-linkedin
+
+FROM alpine:3.21 AS runtime
+
+RUN apk add --no-cache ca-certificates tzdata sqlite-libs ffmpeg \
+    && adduser -D -u 1000 bridge \
+    && mkdir -p /data && chown bridge:bridge /data
+
+COPY --from=builder /build/bin/mautrix-linkedin /usr/local/bin/mautrix-linkedin
+
+VOLUME /data
+WORKDIR /data
+USER bridge
+
+ENTRYPOINT ["/usr/local/bin/mautrix-linkedin"]
+CMD ["-c", "/data/config.yaml"]
