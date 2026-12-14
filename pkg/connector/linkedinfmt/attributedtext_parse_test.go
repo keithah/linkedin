@@ -73,3 +73,94 @@ func TestParse(t *testing.T) {
 	}
 
 }
+
+// A feed post carried an attribute kind this bridge does not model. The
+// old code logged "Unhandled attribute" but still inserted a nil-valued
+// range, and Format panicked on it — crashing the whole bridge in a
+// restart loop on the first live poll. Unknown kinds must be skipped,
+// the text preserved, and the raw kind captured for diagnosis.
+func TestParseUnknownAttributeKindDoesNotPanic(t *testing.T) {
+	raw := []byte(`{
+		"text": "Hello #jobs world",
+		"attributes": [
+			{"start": 6, "length": 5, "attributeKind": {"hashtag": {"urn": "urn:li:fsd_hashtag:(#jobs)"}}},
+			{"start": 0, "length": 5, "attributeKind": {"bold": {}}}
+		]
+	}`)
+	var at linkedingo.AttributedText
+	require.NoError(t, json.Unmarshal(raw, &at))
+	require.Len(t, at.Attributes, 2)
+	assert.Equal(t, []string{"hashtag"}, at.Attributes[0].AttributeKind.RawKeys)
+
+	msg, err := linkedinfmt.Parse(context.Background(), at.Text, at.Attributes, linkedinFmtParams)
+	require.NoError(t, err)
+	require.NotNil(t, msg)
+	// Text is preserved; the known bold applies; the unknown range is
+	// simply unformatted rather than fatal.
+	assert.Contains(t, msg.Body, "#jobs")
+	assert.Contains(t, msg.FormattedBody, "<strong>Hello</strong>")
+}
+
+// chronFeed posts carry voyager TextAttributes (no attributeKind):
+// {"type":"HYPERLINK","link":…}, {"type":"PROFILE_MENTION","*miniProfile":…},
+// {"type":"HASHTAG"}, {"type":"COMPANY_NAME"}, {"type":"BOLD"}. Before
+// the translation these were all dropped silently. They must now format.
+func TestParseFeedTextAttributes(t *testing.T) {
+	raw := []byte(`{
+		"text": "See Priya Rao on #jobs today",
+		"attributes": [
+			{"start": 4, "length": 9, "type": "PROFILE_MENTION", "*miniProfile": "urn:li:fs_miniProfile:ACoA123"},
+			{"start": 19, "length": 5, "type": "HASHTAG", "*miniHashtag": "urn:li:fs_miniHashtag:(#jobs)"},
+			{"start": 19, "length": 5, "type": "HYPERLINK", "link": "https://www.linkedin.com/feed/hashtag/jobs/"},
+			{"start": 0, "length": 3, "type": "BOLD"}
+		]
+	}`)
+	var at linkedingo.AttributedText
+	require.NoError(t, json.Unmarshal(raw, &at))
+	require.Len(t, at.Attributes, 4)
+	// PROFILE_MENTION → entity mention of the miniProfile URN.
+	require.NotNil(t, at.Attributes[0].AttributeKind.Entity)
+	assert.Equal(t, "ACoA123", at.Attributes[0].AttributeKind.Entity.URN.ID())
+	// HYPERLINK → hyperlink with the served URL.
+	require.NotNil(t, at.Attributes[2].AttributeKind.Hyperlink)
+	assert.Equal(t, "https://www.linkedin.com/feed/hashtag/jobs/", at.Attributes[2].AttributeKind.Hyperlink.URL)
+	// BOLD → bold.
+	assert.NotNil(t, at.Attributes[3].AttributeKind.Bold)
+	// HASHTAG has no modelled kind (the sibling HYPERLINK carries the
+	// link) but must be classified as decorative rather than unknown,
+	// and its payload type must stay visible to diagnostics.
+	assert.True(t, at.Attributes[1].AttributeKind.Ignorable)
+	assert.Equal(t, []string{"textattr:HASHTAG"}, at.Attributes[1].AttributeKind.RawKeys)
+
+	msg, err := linkedinfmt.Parse(context.Background(), at.Text, at.Attributes, linkedinFmtParams)
+	require.NoError(t, err)
+	require.NotNil(t, msg)
+	assert.Contains(t, msg.Body, "Priya Rao")
+	assert.Contains(t, msg.FormattedBody, "jobs")
+}
+
+func TestParseFeedMentionExactRange(t *testing.T) {
+	// Feed TextAttribute PROFILE_MENTION ranges cover the name
+	// exactly (no leading space). The formatter must not drop the
+	// first letter via the native Pemberly start+1 convention.
+	content, err := linkedinfmt.Parse(context.Background(), "Hey John ok", []linkedingo.Attribute{
+		{Start: 4, Length: 4, AttributeKind: linkedingo.AttributeKind{
+			Entity: &linkedingo.Entity{
+				URN:        linkedingo.NewURN("urn:li:fs_miniProfile:ACoAAtest"),
+				ExactRange: true,
+			},
+		}},
+	}, linkedinFmtParams)
+	require.NoError(t, err)
+	require.Contains(t, content.FormattedBody, ">John<")
+	require.NotContains(t, content.FormattedBody, ">ohn<")
+}
+
+func TestParseUnknownTextAttributeRawKeys(t *testing.T) {
+	// Unknown TextAttribute types must be recorded as textattr:<TYPE>
+	// raw keys so skip logs stay diagnosable (this is what made the
+	// live kindless skips traceable to their payload type).
+	var attr linkedingo.Attribute
+	require.NoError(t, json.Unmarshal([]byte(`{"start":0,"length":1,"type":"SOME_NEW_THING"}`), &attr))
+	assert.Contains(t, attr.AttributeKind.RawKeys, "textattr:SOME_NEW_THING")
+}

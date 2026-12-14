@@ -20,6 +20,7 @@ import (
 	"context"
 	"html"
 	"slices"
+	"strings"
 
 	"github.com/rs/zerolog"
 	"golang.org/x/exp/maps"
@@ -29,6 +30,48 @@ import (
 
 	"go.mau.fi/mautrix-linkedin/pkg/linkedingo"
 )
+
+// urnEntityExactRange reports whether an attribute's entity mention
+// carries an exact-range name (feed TextAttribute translations).
+// Native Pemberly entity ranges conventionally include a leading
+// space, which the formatter strips with start+1.
+func urnEntityExactRange(a linkedingo.Attribute) bool {
+	return a.AttributeKind.Entity != nil && a.AttributeKind.Entity.ExactRange
+}
+
+// attributeKindName names an attribute kind for logging: the raw JSON
+// keys when present (so unknown kinds stay diagnosable), else the first
+// modelled field that is set.
+func attributeKindName(ak linkedingo.AttributeKind) string {
+	if len(ak.RawKeys) > 0 {
+		return strings.Join(ak.RawKeys, ",")
+	}
+	switch {
+	case ak.Bold != nil:
+		return "bold"
+	case ak.Entity != nil:
+		return "entity"
+	case ak.Hyperlink != nil:
+		return "hyperlink"
+	case ak.Italic != nil:
+		return "italic"
+	case ak.LineBreak != nil:
+		return "lineBreak"
+	case ak.List != nil:
+		return "list"
+	case ak.ListItem != nil:
+		return "listItem"
+	case ak.Paragraph != nil:
+		return "paragraph"
+	case ak.Subscript != nil:
+		return "subscript"
+	case ak.Superscript != nil:
+		return "superscript"
+	case ak.Underline != nil:
+		return "underline"
+	}
+	return "(none)"
+}
 
 type UserInfo struct {
 	MXID id.UserID
@@ -97,7 +140,11 @@ func Parse(ctx context.Context, message string, attributes []linkedingo.Attribut
 					Msg("Failed to get user info for mention")
 				continue // Skip this mention
 			}
-			userInfo.Name = string(charArr[br.Start+1 : br.End()])
+			name := string(charArr[br.Start+1 : br.End()])
+			if urnEntityExactRange(a) {
+				name = string(charArr[br.Start:br.End()])
+			}
+			userInfo.Name = name
 			mentions[userInfo.MXID] = struct{}{}
 			br.Value = Mention{userInfo, networkid.UserID(urn.ID())}
 		case a.AttributeKind.Hyperlink != nil:
@@ -119,7 +166,33 @@ func Parse(ctx context.Context, message string, attributes []linkedingo.Attribut
 		case a.AttributeKind.Underline != nil:
 			br.Value = Style{Type: StyleUnderline}
 		default:
-			log.Warn().Any("kind", a.AttributeKind).Msg("Unhandled attribute")
+			// Unknown kind: the payload carries formatting kinds this
+			// bridge does not model (seen live on chronFeed posts).
+			// Skip the range instead of inserting a node with a nil
+			// value, which panicked Format() and crash-looped the
+			// whole bridge. The raw kind keys are logged so the
+			// payload shape stays diagnosable, never silently dropped.
+			// Decorative kinds (inline emoji, hashtag/company ranges
+			// whose link rides on a sibling HYPERLINK) are expected on
+			// most posts, so they log at debug — otherwise the noise
+			// hides a genuinely new kind.
+			if a.AttributeKind.Ignorable {
+				log.Debug().
+					Str("kind", attributeKindName(a.AttributeKind)).
+					Int("start", a.Start).
+					Int("length", a.Length).
+					Msg("Rendering known decorative attribute as plain text")
+				continue
+			}
+			log.Warn().
+				Str("kind", attributeKindName(a.AttributeKind)).
+				Int("start", a.Start).
+				Int("length", a.Length).
+				Msg("Skipping unhandled attribute kind on feed text")
+			continue
+		}
+		if br.Value == nil {
+			continue
 		}
 		lrt.Add(br)
 	}
