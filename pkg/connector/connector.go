@@ -39,6 +39,9 @@ var _ bridgev2.TransactionIDGeneratingNetwork = (*LinkedInConnector)(nil)
 func (l *LinkedInConnector) Init(bridge *bridgev2.Bridge) {
 	initCapsOnce.Do(initCaps)
 	l.Bridge = bridge
+	if l.feedEnabled() {
+		l.registerFeedCommands()
+	}
 }
 
 func (l *LinkedInConnector) Start(ctx context.Context) error {
@@ -50,11 +53,15 @@ func (l *LinkedInConnector) LoadUserLogin(ctx context.Context, login *bridgev2.U
 	return nil
 }
 
+// networkIconMXC is the LinkedIn network icon, shared by the network
+// name and the feed room so the two cannot drift apart.
+const networkIconMXC = "mxc://maunium.net/CqzBEHjrLsfdqixWZgNHMlRT"
+
 func (lc *LinkedInConnector) GetName() bridgev2.BridgeName {
 	return bridgev2.BridgeName{
 		DisplayName:      "LinkedIn",
 		NetworkURL:       "https://linkedin.com",
-		NetworkIcon:      "mxc://maunium.net/CqzBEHjrLsfdqixWZgNHMlRT",
+		NetworkIcon:      networkIconMXC,
 		NetworkID:        "linkedin",
 		BeeperBridgeType: "linkedin",
 		DefaultPort:      29341,

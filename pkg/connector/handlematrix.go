@@ -75,6 +75,9 @@ var ErrReplyDisabled = bridgev2.WrapErrorInStatus(errors.New("conversation has r
 	WithSendNotice(true)
 
 func (l *LinkedInClient) HandleMatrixMessage(ctx context.Context, msg *bridgev2.MatrixMessage) (*bridgev2.MatrixMessageResponse, error) {
+	if isFeedPortal(msg.Portal) {
+		return nil, errFeedReadOnly
+	}
 	if !l.IsLoggedIn() {
 		return nil, ErrNotLoggedIn
 	} else if slices.Contains(msg.Portal.Metadata.(*PortalMetadata).DisabledFeatures, linkedingo.ConversationFeatureReply) {
@@ -272,6 +275,9 @@ func (l *LinkedInClient) HandleMatrixMessage(ctx context.Context, msg *bridgev2.
 }
 
 func (l *LinkedInClient) HandleMatrixEdit(ctx context.Context, msg *bridgev2.MatrixEdit) error {
+	if isFeedPortal(msg.Portal) {
+		return errFeedReadOnly
+	}
 	if !l.IsLoggedIn() {
 		return ErrNotLoggedIn
 	}
@@ -279,6 +285,9 @@ func (l *LinkedInClient) HandleMatrixEdit(ctx context.Context, msg *bridgev2.Mat
 }
 
 func (l *LinkedInClient) HandleMatrixMessageRemove(ctx context.Context, msg *bridgev2.MatrixMessageRemove) error {
+	if isFeedPortal(msg.Portal) {
+		return errFeedReadOnly
+	}
 	if !l.IsLoggedIn() {
 		return ErrNotLoggedIn
 	}
@@ -286,6 +295,9 @@ func (l *LinkedInClient) HandleMatrixMessageRemove(ctx context.Context, msg *bri
 }
 
 func (l *LinkedInClient) PreHandleMatrixReaction(ctx context.Context, msg *bridgev2.MatrixReaction) (bridgev2.MatrixReactionPreResponse, error) {
+	if isFeedPortal(msg.Portal) {
+		return bridgev2.MatrixReactionPreResponse{}, errFeedReadOnly
+	}
 	fullyQualifiedEmoji := variationselector.FullyQualify(msg.Content.RelatesTo.Key)
 	emojiID := networkid.EmojiID(fullyQualifiedEmoji)
 	zerolog.Ctx(ctx).Debug().
@@ -303,6 +315,9 @@ func (l *LinkedInClient) PreHandleMatrixReaction(ctx context.Context, msg *bridg
 }
 
 func (l *LinkedInClient) HandleMatrixReaction(ctx context.Context, msg *bridgev2.MatrixReaction) (reaction *database.Reaction, err error) {
+	if isFeedPortal(msg.Portal) {
+		return nil, errFeedReadOnly
+	}
 	if !l.IsLoggedIn() {
 		return nil, ErrNotLoggedIn
 	}
@@ -310,10 +325,16 @@ func (l *LinkedInClient) HandleMatrixReaction(ctx context.Context, msg *bridgev2
 }
 
 func (l *LinkedInClient) HandleMatrixReactionRemove(ctx context.Context, msg *bridgev2.MatrixReactionRemove) error {
+	if isFeedPortal(msg.Portal) {
+		return errFeedReadOnly
+	}
 	return wrapLinkedInError(l.client.RemoveReaction(ctx, linkedingo.NewURN(msg.TargetReaction.MessageID), string(msg.TargetReaction.EmojiID)))
 }
 
 func (l *LinkedInClient) HandleMatrixReadReceipt(ctx context.Context, msg *bridgev2.MatrixReadReceipt) error {
+	if isFeedPortal(msg.Portal) {
+		return nil // receipts never reach the platform from a feed room
+	}
 	if !l.IsLoggedIn() {
 		return ErrNotLoggedIn
 	}
@@ -325,6 +346,11 @@ func (l *LinkedInClient) HandleMatrixReadReceipt(ctx context.Context, msg *bridg
 }
 
 func (l *LinkedInClient) HandleMarkedUnread(ctx context.Context, msg *bridgev2.MatrixMarkedUnread) error {
+	if isFeedPortal(msg.Portal) {
+		// Local client state: there is no network side, so a notice
+		// here would just be noise in a read-only room.
+		return nil
+	}
 	if !l.IsLoggedIn() {
 		return ErrNotLoggedIn
 	}
@@ -342,6 +368,11 @@ func (l *LinkedInClient) HandleMarkedUnread(ctx context.Context, msg *bridgev2.M
 }
 
 func (l *LinkedInClient) HandleRoomTag(ctx context.Context, msg *bridgev2.MatrixRoomTag) error {
+	if isFeedPortal(msg.Portal) {
+		// Favouriting/low-prioritising a room is local, not a
+		// platform action: stay silent instead of sending a notice.
+		return nil
+	}
 	if !l.IsLoggedIn() {
 		return ErrNotLoggedIn
 	}
@@ -357,6 +388,11 @@ func (l *LinkedInClient) HandleRoomTag(ctx context.Context, msg *bridgev2.Matrix
 }
 
 func (l *LinkedInClient) HandleMute(ctx context.Context, msg *bridgev2.MatrixMute) error {
+	if isFeedPortal(msg.Portal) {
+		// Muting is a local notification preference for a bridged
+		// room; there is nothing to send to LinkedIn.
+		return nil
+	}
 	if !l.IsLoggedIn() {
 		return ErrNotLoggedIn
 	}
@@ -372,6 +408,9 @@ func (l *LinkedInClient) HandleMute(ctx context.Context, msg *bridgev2.MatrixMut
 }
 
 func (l *LinkedInClient) HandleMatrixTyping(ctx context.Context, msg *bridgev2.MatrixTyping) error {
+	if isFeedPortal(msg.Portal) {
+		return nil // typing never reaches the platform from a feed room
+	}
 	if !l.IsLoggedIn() {
 		return ErrNotLoggedIn
 	}
@@ -384,6 +423,9 @@ func (l *LinkedInClient) HandleMatrixTyping(ctx context.Context, msg *bridgev2.M
 }
 
 func (l *LinkedInClient) HandleMatrixDeleteChat(ctx context.Context, chat *bridgev2.MatrixDeleteChat) error {
+	if isFeedPortal(chat.Portal) {
+		return errFeedReadOnly
+	}
 	if _, ok := parsePendingDMPortalID(chat.Portal.ID); ok {
 		return nil
 	}
@@ -396,6 +438,9 @@ func (l *LinkedInClient) HandleMatrixDeleteChat(ctx context.Context, chat *bridg
 }
 
 func (l *LinkedInClient) HandleMatrixRoomName(ctx context.Context, msg *bridgev2.MatrixRoomName) (bool, error) {
+	if isFeedPortal(msg.Portal) {
+		return false, errFeedReadOnly
+	}
 	if _, ok := parsePendingDMPortalID(msg.Portal.ID); ok {
 		return false, nil
 	}
@@ -407,6 +452,15 @@ func (l *LinkedInClient) HandleMatrixRoomName(ctx context.Context, msg *bridgev2
 }
 
 func (l *LinkedInClient) HandleMatrixMembership(ctx context.Context, msg *bridgev2.MatrixMembershipChange) (*bridgev2.MatrixMembershipResult, error) {
+	if isFeedPortal(msg.Portal) {
+		// The owner leaving (or being invited) is a local room action:
+		// there is no membership on LinkedIn's side to change, and
+		// refusing it would trap the user in a room they cannot leave.
+		if _, isUser := msg.Target.(*bridgev2.UserLogin); isUser {
+			return nil, nil
+		}
+		return nil, errFeedReadOnly
+	}
 	if msg.Portal.RoomType == database.RoomTypeDM {
 		return nil, nil
 	}

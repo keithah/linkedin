@@ -2,7 +2,7 @@
 # .FirstName is replaced with the first name
 # .LastName is replaced with the last name
 # .Organization is replaced with the organization name
-displayname_template: "{{ with .Organization }}{{ . }}{{ else }}{{ .FirstName }} {{ .LastName }}{{ end }} (LinkedIn)"
+displayname_template: "{{ with .Organization }}{{ . }}{{ else }}{{ .FirstName }} {{ .LastName }}{{ end }}"
 
 # Log login response payloads at debug level. Any sensitive information will be redacted first.
 log_redacted_login_responses: false
@@ -21,3 +21,19 @@ sync:
     # chats.
     # Set to 0 to remove limit.
     create_limit: 10
+
+feed:
+    # Mirror the login's LinkedIn feeds into two read-only rooms
+    # ("LinkedIn - Followers (Recent)" and "LinkedIn - For You").
+    # Disabled unless true.
+    enabled: false
+    # Poll cadence in seconds (0 = 1200, minimum 60). Both feeds share
+    # one poller, daily budget, and ticker: a tick can spend 2+
+    # requests (one head page per feed plus catch-up), so pick the
+    # cadence for TWO feeds, not one. At the 1200s default, steady
+    # state is ~144 requests/day, leaving headroom for backfill.
+    poll_interval_secs: 0
+    # Max feed fetches per login per day across BOTH feeds (0 = 200).
+    # Past the cap, polls skip fetching until the next day; pages
+    # already fetched are still delivered.
+    daily_request_cap: 0

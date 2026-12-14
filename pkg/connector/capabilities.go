@@ -153,6 +153,35 @@ var stateCaps = event.StateFeatureMap{
 }
 
 func (l *LinkedInClient) GetCapabilities(ctx context.Context, portal *bridgev2.Portal) *event.RoomFeatures {
+	// Feed rooms are read-only mirrors: no sends, reactions, edits,
+	// deletes, delete-chat, block, or state changes — and the caps
+	// must say so, or clients will offer actions the handlers reject.
+	if isFeedPortal(portal) {
+		return &event.RoomFeatures{
+			ID: capID() + "+feed",
+			// Nothing in this room can be sent: every write handler
+			// returns errFeedReadOnly. So no file/formatting/text
+			// capability is advertised either — copying the DM caps
+			// here made clients offer uploads and formatted sends
+			// that always fail.
+			Formatting:          event.FormattingFeatureMap{},
+			File:                event.FileFeatureMap{},
+			MaxTextLength:       0,
+			LocationMessage:     event.CapLevelDropped,
+			Reply:               event.CapLevelRejected,
+			Thread:              event.CapLevelRejected,
+			Edit:                event.CapLevelRejected,
+			Delete:              event.CapLevelRejected,
+			DeleteForMe:         false,
+			Reaction:            event.CapLevelRejected,
+			ReadReceipts:        true,
+			TypingNotifications: false,
+			DeleteChat:          false,
+			BlockUser:           false,
+			State:               event.StateFeatureMap{},
+			MessageRequest:      nil,
+		}
+	}
 	caps := &event.RoomFeatures{
 		ID:                  capID(),
 		Formatting:          formattingCaps,
